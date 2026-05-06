@@ -14,3 +14,5 @@ wheels/
 .claude
 .omc
 
+# Tool caches
+.ruff_cache
