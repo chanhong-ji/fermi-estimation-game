@@ -114,17 +114,24 @@ flowchart TD
 ### 4.2 페이즈 2 세부 구조 (한 턴)
 
 게임의 코어 루프. **단일 LLM 검증 → 등급 분기 → 등급별 응답 생성** 구조.
+🟢 등급에서는 `Fact Generator` 가 `lookup_statistic` 도구를 호출하고,
+도구 결과를 받아 다시 호출되어 최종 사실 응답을 생성합니다.
 
 ```mermaid
 flowchart TD
     Input([사용자 질문 입력]) --> Validator[Validator Node<br/>LLM: CoT + 단락 평가]
     Validator --> Branch{등급 분기}
 
-    Branch -->|🟢 Good| FactGen[Fact Generator<br/>LLM: 사실 답변 생성]
+    Branch -->|🟢 Good| FactGen[Fact Generator<br/>LLM + bind_tools]
     Branch -->|🟡 Decomposable| HintGen[Hint Generator<br/>LLM: 쪼개기 힌트 생성]
     Branch -->|🔴 Out of Scope| GuideGen[Guide Generator<br/>LLM: 재시도 가이드]
 
-    FactGen --> StateUpdate[State 업데이트<br/>함수: 토큰/트리 갱신]
+    FactGen --> ToolCond{tool_calls?}
+    ToolCond -->|있음| ToolNode[Tool Node<br/>lookup_statistic 실행]
+    ToolNode --> FactGen
+    ToolCond -->|없음| StateUpdate
+
+    StateUpdate[State 업데이트<br/>함수: 토큰/턴 갱신]
     HintGen --> StateUpdate
     GuideGen --> StateUpdate
 
@@ -136,22 +143,24 @@ flowchart TD
     style FactGen fill:#E1F5EE,stroke:#1D9E75
     style HintGen fill:#FAEEDA,stroke:#BA7517
     style GuideGen fill:#FAECE7,stroke:#D85A30
+    style ToolNode fill:#E6F0FB,stroke:#3470B7
     style StateUpdate fill:#F1EFE8,stroke:#888780
 ```
 
 ### 4.3 노드 타입 분류
 
-| 노드                | 타입 | 책임                                     |
-| ------------------- | ---- | ---------------------------------------- |
-| `validator`         | LLM  | 3단계 검증 + 등급 판정 (CoT + 단락 평가) |
-| `fact_generator`    | LLM  | 🟢일 때 모호한 사실값 답변 ("약 940만")  |
-| `hint_generator`    | LLM  | 🟡일 때 쪼개기 힌트 메시지               |
-| `guide_generator`   | LLM  | 🔴일 때 재시도 가이드                    |
-| `reflection`        | LLM  | 페이즈 4의 회고 분석                     |
-| `problem_loader`    | 함수 | 문제 풀에서 출제                         |
-| `state_updater`     | 함수 | 토큰/트리/페이즈 전환 관리               |
-| `formula_evaluator` | 함수 | 공식 파싱 및 계산                        |
-| `phase_router`      | 함수 | 다음 페이즈 결정                         |
+| 노드                | 타입     | 책임                                                                           |
+| ------------------- | -------- | ------------------------------------------------------------------------------ |
+| `validator`         | LLM      | 3단계 검증 + 등급 판정 (CoT + 단락 평가)                                       |
+| `fact_generator`    | LLM      | 🟢일 때 `lookup_statistic` 도구 호출 후 모호한 사실값 답변 (도구 미사용 가능)  |
+| `hint_generator`    | LLM      | 🟡일 때 쪼개기 힌트 메시지                                                     |
+| `guide_generator`   | LLM      | 🔴일 때 재시도 가이드                                                          |
+| `tool_node`         | 도구     | LangGraph `ToolNode` — `lookup_statistic` 실행 후 `fact_generator` 로 복귀    |
+| `state_updater`     | 함수     | 토큰/턴 카운트 갱신 (GREEN +1 / YELLOW 0 / RED −1)                             |
+| `reflection`        | LLM      | 페이즈 4의 회고 분석 _(예정)_                                                  |
+| `problem_loader`    | 함수     | 문제 풀에서 출제 _(예정)_                                                      |
+| `formula_evaluator` | 함수     | 공식 파싱 및 계산 _(예정)_                                                     |
+| `phase_router`      | 함수     | 다음 페이즈 결정 _(예정)_                                                      |
 
 ---
 
@@ -184,35 +193,41 @@ flowchart TD
 
 ## 6. 기술 스택
 
-- **Python 3.11+**
-- **LangGraph** — 그래프 기반 에이전트 오케스트레이션
-- **LangChain** — LLM 호출 및 프롬프트 관리
-- **Pydantic** — 구조화된 LLM 출력 강제
-- **OpenAI** — 기본 LLM (`gpt-5.4-mini`, `with_structured_output` 으로 Pydantic 강제 출력)
+- **Python 3.13+** · 패키지 매니저는 **uv**
+- **LangGraph** — `StateGraph` + `ToolNode` + `tools_condition` 으로 도구 호출 루프 구성
+- **LangChain** — LLM 호출 및 프롬프트 관리, `bind_tools` 로 도구 결합
+- **Pydantic** — 구조화된 LLM 출력 강제 (`with_structured_output`)
+- **OpenAI** — 기본 LLM (`src/constant.py` 의 `MODEL` 상수로 관리)
+- **dotenv** — `.env` 의 `OPENAI_API_KEY` 로드
 
 ---
 
-## 7. 프로젝트 구조 (예정)
+## 7. 프로젝트 구조
 
 ```
-fermi-coach/
+demo-agent/
 ├── README.md
 ├── pyproject.toml
-├── src/
-│   ├── graph.py           # LangGraph 그래프 정의
-│   ├── state.py           # State 스키마
-│   ├── nodes/
-│   │   ├── validator.py
-│   │   ├── responders.py  # fact/hint/guide generators
-│   │   ├── reflection.py
-│   │   └── functions.py   # 결정론적 함수 노드들
-│   ├── prompts/
-│   │   ├── validator.py
-│   │   └── ...
-│   └── problems/
-│       └── pool.json      # 문제 풀
-└── tests/
+├── uv.lock
+├── main.py                       # CLI 진입점 (인터랙티브 모드)
+├── main.ipynb                    # 그래프 시각화용 노트북
+└── src/
+    ├── graph.py                  # LangGraph 그래프 정의 (ToolNode 포함)
+    ├── state.py                  # GameState / ValidationResult / FactItem
+    ├── constant.py               # MODEL 등 상수
+    ├── nodes/
+    │   ├── validator.py          # 3단계 검증 LLM 노드
+    │   ├── responders.py         # fact / hint / guide generators
+    │   ├── functions.py          # state_updater 등 결정론적 함수 노드
+    │   └── prompt.py             # 노드별 시스템 프롬프트
+    ├── tools/
+    │   └── statistics.py         # lookup_statistic + 통계 사전
+    └── helpers/
+        ├── scenarios.py          # 초기 State / 시나리오 자동 실행
+        └── print_turn_result.py  # 한 턴 결과 출력
 ```
+
+> 향후 추가 예정: `nodes/reflection.py`, `problems/pool.json`, `tests/`
 
 ---
 
@@ -257,12 +272,12 @@ fermi-coach/
 
 ## 10. 향후 로드맵
 
-| 단계          | 내용                                        |
-| ------------- | ------------------------------------------- |
-| **Step 1** ✅ | 에이전트 설계 (본 문서)                     |
-| **Step 2** ✅ | LangGraph 기초 구축 (State + 최소 2개 노드) |
-| **Step 3**    | 페이즈 2 한 턴 완전 구현                    |
-| **Step 4**    | 페이즈 1, 3, 4 통합                         |
-| **Step 5**    | 골든셋 평가 + 프롬프트 튜닝                 |
-| **Step 6**    | 장기 메모리 통합                            |
-| **Step 7**    | UI 통합 (Streamlit/Gradio)                  |
+| 단계          | 내용                                                                          |
+| ------------- | ----------------------------------------------------------------------------- |
+| **Step 1** ✅ | 에이전트 설계 (본 문서)                                                       |
+| **Step 2** ✅ | LangGraph 기초 구축 (State + 최소 2개 노드)                                   |
+| **Step 3** ✅ | 페이즈 2 한 턴 완전 구현 — 3 응답 노드 + `lookup_statistic` 도구 + 인터랙티브 CLI |
+| **Step 4**    | 페이즈 1, 3, 4 통합                                                           |
+| **Step 5**    | 골든셋 평가 + 프롬프트 튜닝                                                   |
+| **Step 6**    | 장기 메모리 통합                                                              |
+| **Step 7**    | UI 통합 (Streamlit/Gradio)                                                    |

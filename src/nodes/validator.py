@@ -6,7 +6,7 @@
 
 import logging
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain.chat_models import init_chat_model
 
 
@@ -55,11 +55,11 @@ SYSTEM_PROMPT = """당신은 페르미 추정 게임의 질문 검증자입니�
 # 모듈 import 시점이 아니라 첫 invoke 시점에 만들어 .env 로드 순서에 영향받지 않게 한다.
 
 
-def validator_node(state: GameState) -> dict:
+def validator_node(state: GameState) -> GameState:
     """사용자 질문을 검증하여 등급과 근거를 반환한다.
 
     입력: GameState (current_problem, user_question 사용)
-    출력: {"validation_result": ValidationResult 인스턴스}
+    출력: GameState (validation_result, messages 업데이트)
     """
     llm = init_chat_model(model="gpt-5.4-mini")
     structured_llm = llm.with_structured_output(ValidationResult)
@@ -85,4 +85,7 @@ def validator_node(state: GameState) -> dict:
 
     logger.debug("validator_node 결과: %s", validation_result)
 
-    return {"validation_result": validation_result}
+    return {
+        "validation_result": validation_result,
+        "messages": [AIMessage(content=validation_result.model_dump_json())],
+    }
